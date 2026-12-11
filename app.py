@@ -102,7 +102,11 @@ with tab_health:
     fig = go.Figure()
     fig.add_scatter(x=g.ts, y=g[metric], name=metric, line=dict(width=1.5))
     fig.add_scatter(x=g.ts, y=g[f"base_{metric}"], name="seasonal baseline", line=dict(width=1, dash="dot"))
-    flagged = g[g[f"flag_{metric}"]]
+    # only hours inside reported episodes (mild one-hour blips are filtered out by the detector)
+    in_episode = pd.Series(False, index=g.index)
+    for e in (e for e in report.episodes if e.app == app):
+        in_episode |= g.ts.between(e.start, e.end)
+    flagged = g[g[f"flag_{metric}"] & in_episode]
     fig.add_scatter(
         x=flagged.ts, y=flagged[metric], mode="markers", name="anomaly", marker=dict(size=9, color="#d62728")
     )

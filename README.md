@@ -2,7 +2,9 @@
 
 An **Operations & Support copilot for low-code platform telemetry**. It turns raw Production logs, hourly health metrics and release history into a prioritised incident queue. Each incident comes with a runbook, a suspect deploy and a ready-to-file ticket.
 
-[![CI](https://github.com/Padjaphon-boonchoo/odc-ops-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Padjaphon-boonchoo/odc-ops-copilot/actions/workflows/ci.yml)
+[![CI](https://github.com/Padjaphon-boonchoo/odc-ops-copilot/actions/workflows/ci.yml/badge.svg)](https://github.com/Padjaphon-boonchoo/odc-ops-copilot/actions/workflows/ci.yml) [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://odc-ops-copilot.streamlit.app)
+
+**Live demo:** https://odc-ops-copilot.streamlit.app (synthetic tenant; toggle *Hard mode* in the sidebar)
 
 > Built around the day-to-day work of an L1/L2 support team on a low-code platform such as OutSystems Developer Cloud (ODC). Which error pattern just exploded? Did yesterday's release cause it? Is Production behind QA?
 >
