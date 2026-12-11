@@ -1,0 +1,43 @@
+[project]
+name = "odc-ops-copilot"
+version = "0.1.0"
+description = "Operations & Support copilot for low-code platform telemetry: log clustering + AI incident triage, health anomaly detection, release drift and deploy-change correlation, evaluated on a synthetic tenant"
+readme = "README.md"
+authors = [
+    { name = "Padjaphon Boonchoo", email = "367748504+Padjaphon-boonchoo@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.1.0",
+    "pandas>=2.2.0",
+    "plotly>=6.0.0",
+    "scikit-learn>=1.6.0",
+    "streamlit>=1.42.0",
+]
+
+[project.optional-dependencies]
+llm = ["google-genai>=1.0.0"]
+
+[project.scripts]
+odc-ops-eval = "odc_ops_copilot.evaluate:main"
+odc-ops-simulate = "odc_ops_copilot.simulator:main"
+
+[build-system]
+requires = ["uv_build>=0.11.21,<0.12.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
