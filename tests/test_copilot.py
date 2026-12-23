@@ -119,3 +119,78 @@ def test_streamlit_app_renders():
     assert not at.exception
     assert at.title[0].value == "ODC Ops Copilot"
     assert len(at.metric) == 4
+
+
+def test_mask_covers_ips_secrets_usernames_and_tokens():
+    msg = (
+        "Request from 10.20.30.40:8443 (fe80::1ff:fe23:4567:890a) user=somchai token=abc123SECRET "
+        "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9xyz session 8f3a9c0d1e2b4f5a6b7c failed for user wichai.k "
+        "approved by kanya.s"
+    )
+    out = mask(msg)
+    for leaked in ("10.20.30.40", "fe80", "somchai", "abc123SECRET", "eyJhbGci", "8f3a9c0d", "wichai", "kanya"):
+        assert leaked not in out, leaked
+    assert "<IP>" in out and "<SECRET>" in out and "<USER>" in out and "<TOKEN>" in out
+    # ordinary words and HTTP status codes survive
+    assert mask("HTTP 503 caused by GetCustomerList") == "HTTP 503 caused by GetCustomerList"
+
+
+def _multi_env_csv(tmp_path):
+    write_csv(generate(3), tmp_path)
+    for name in ("health.csv", "logs.csv"):
+        df = pd.read_csv(tmp_path / name)
+        qa = df.assign(env="QA")
+        pd.concat([df, qa]).to_csv(tmp_path / name, index=False)
+    return tmp_path
+
+
+def test_csv_source_filters_to_one_environment(tmp_path):
+    folder = _multi_env_csv(tmp_path)
+    single = CsvSource(folder).load()
+    assert set(single.health.env) == {"Production"} and set(single.logs.env) == {"Production"}
+    assert set(single.deploys.env) == {"Development", "QA", "Production"}  # drift needs every env
+    report = run(single)  # used to raise on duplicate (app, ts) labels in asfreq("h")
+    assert report.incidents
+    assert set(CsvSource(folder, env="QA").load().health.env) == {"QA"}
+    with pytest.raises(ValueError, match="no rows for env"):
+        CsvSource(folder, env="Staging").load()
+
+
+def test_score_health_rejects_mixed_environments(tmp_path):
+    from odc_ops_copilot.anomaly import score_health
+
+    health = pd.read_csv(_multi_env_csv(tmp_path) / "health.csv", parse_dates=["ts"])
+    with pytest.raises(ValueError, match="one environment"):
+        score_health(health)
+
+
+def test_app_calls_llm_only_on_click_and_caches(monkeypatch):
+    from streamlit.testing.v1 import AppTest
+
+    import odc_ops_copilot.summarize as summ
+
+    calls = []
+
+    def fake_summarize(inc, api_key=None, model="x"):
+        calls.append(inc.app)
+        return f"LLM note for {inc.app}", "gemini"
+
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-test")
+    monkeypatch.setattr(summ, "summarize", fake_summarize)
+    at = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=60).run()
+    assert not at.exception
+    assert calls == []  # rendering the queue never calls the LLM
+    at.button(key="llm0").click().run()
+    assert len(calls) == 1
+    at.run()  # plain rerun
+    at.button(key="llm0").click().run()  # repeated click reuses the cached summary
+    assert len(calls) == 1
+    assert any("LLM note" in t.value for t in at.text)
+
+
+def test_holdout_seeds_are_disjoint_from_tuning_seeds():
+    from odc_ops_copilot.evaluate import HOLDOUT_START
+
+    assert HOLDOUT_START > 10
+    scores = evaluate([HOLDOUT_START], hard=True)
+    assert scores[0].v_measure > 0.95

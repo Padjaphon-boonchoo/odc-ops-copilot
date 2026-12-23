@@ -8,10 +8,30 @@ from dataclasses import dataclass, field
 import pandas as pd
 
 WILDCARD = "<*>"
+# Order matters: specific shapes first, bare numbers last. This is a best-effort regex list, not a PII scanner:
+# free-text names, addresses, phone numbers in unusual formats, etc. are NOT detected.
 MASKS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"https?://\S+?(?=[)\s]|$)"), "<URL>"),
     (re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I), "<GUID>"),
     (re.compile(r"\b[\w.+-]+@[\w-]+\.[\w.-]+\b"), "<EMAIL>"),
+    (re.compile(r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?::\d+)?\b"), "<IP>"),
+    (
+        re.compile(r"(?<![\w:])(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}\b|(?<![\w:])[0-9a-f]{0,4}::[0-9a-f:]*\b", re.I),
+        "<IP>",
+    ),
+    # secrets in key=value / key: value / "Bearer x" form: keep the key, drop the value
+    (
+        re.compile(
+            r"\b(token|access_token|api[_-]?key|secret|password|passwd|pwd|bearer)(\s*[=:]\s*|\s+)[^\s,;)]+", re.I
+        ),
+        r"\1\2<SECRET>",
+    ),
+    # likely usernames: user=x / username: x / "for user x" / "by first.last"
+    (re.compile(r"\b(user(?:name)?|login|uid|account)(\s*[=:]\s*)(?!<)[^\s,;)]+", re.I), r"\1\2<USER>"),
+    (re.compile(r"\b((?:for|by) user)\s+(?!<)[^\s,;:)]+", re.I), r"\1 <USER>"),
+    (re.compile(r"\bby\s+[a-z][\w-]*\.[a-z][\w.-]*", re.I), "by <USER>"),
+    # long opaque IDs / tokens: >= 16 chars mixing letters and digits (session ids, API keys, hashes)
+    (re.compile(r"\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{16,}\b"), "<TOKEN>"),
     (re.compile(r"(?<!HTTP )\b\d+(?:\.\d+)?\b"), "<NUM>"),  # keep HTTP status codes: they carry meaning
 ]
 
@@ -20,7 +40,8 @@ PREFIX = re.compile(r"^(?:\[[^\]]*\]\s*)+")  # leading tags such as "[Retry 2/3]
 
 
 def mask(message: str, strip_prefix: bool = True) -> str:
-    """Replace URLs, GUIDs, e-mails and numbers. Masked text is also what we would ever send to an LLM.
+    """Replace URLs, GUIDs, e-mails, IPs, secrets, likely usernames, long tokens and numbers (see MASKS).
+    Masked text is also what we would ever send to an LLM.
     Leading bracket tags are dropped: they shift every token and break positional template matching."""
     if strip_prefix:
         message = PREFIX.sub("", message)

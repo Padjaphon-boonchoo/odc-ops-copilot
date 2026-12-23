@@ -1,8 +1,8 @@
 """Incident write-ups and ticket payloads.
 
 Offline mode (default) is deterministic and needs no key. With GEMINI_API_KEY set and the `llm` extra installed,
-Gemini rewrites the summary. Only masked templates and aggregate numbers are sent, never raw messages, so
-e-mails, GUIDs, URLs and IDs do not leave the machine.
+Gemini rewrites the summary. Only masked templates/samples and aggregate numbers are sent, never raw messages.
+Masking is regex-based and best effort (see `triage.MASKS`): it does not catch every kind of personal data.
 """
 
 from __future__ import annotations

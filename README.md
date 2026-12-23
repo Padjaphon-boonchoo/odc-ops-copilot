@@ -33,26 +33,30 @@ flowchart LR
 | `triage.py` | Which error *pattern* is spiking, in which app, how far above normal, and what does the runbook say? |
 | `anomaly.py` | Is error rate, latency or traffic abnormal *for this hour of the day*? |
 | `drift.py` | Is Production waiting on a tested QA revision? Was a hotfix pushed to Prod without QA? Is QA stale? Which deploy came right before this incident? |
-| `summarize.py` | On-call note + ticket payload. Only masked text is sent to the LLM. |
+| `summarize.py` | On-call note + ticket payload. Only masked text (see *Design notes*) is sent to the LLM. |
 | `simulator.py` | A 6-app, 14-day fictional tenant with injected incidents, drift scenarios and a bad release, all recorded as ground truth. |
 
-## Benchmark (`uv run odc-ops-eval --seeds 10`)
+## Benchmark (`uv run odc-ops-eval --seeds 10 --holdout 10`)
 
 Every detector is scored against the simulator's ground truth. The **hard** tenant has incidents 2–3× smaller and as short as 1 hour, at any time of day including weekends. It also has 2.5× more background noise, a look-alike `HTTP 502` template, and `[Retry n/3]` prefixes that shift every token.
 
-| Metric (mean over 10 seeds) | Easy tenant | Hard tenant |
-|---|---|---|
-| Log clustering V-measure (vs true templates) | 1.000 | 1.000 |
-| Runbook category accuracy (per log line) | 100.0% | 100.0% |
-| Log-burst incident recall / precision | 100.0% / 100.0% | 98.3% / 100.0% |
-| Health anomaly recall (7 injected incidents) | 100.0% | 87.1% |
-| Health anomaly episode precision | 100.0% | 95.7% |
-| Mean detection delay (hours) | 0.00 | 0.06 |
-| Deploy → incident link correct | 100.0% | 98.3% |
-| Release drift flags exact match (per app) | 100.0% | 100.0% |
-| Pipeline runtime per tenant | 0.12 s | 0.13 s |
+Thresholds and the ablation below were tuned while looking at seeds 1–10, so those numbers are optimistic. Seeds 101–110 were never used for tuning and are the fairer estimate.
 
-### What the hard tenant taught me (ablation)
+| Metric (mean over 10 seeds) | Easy · tuning 1–10 | Easy · held-out 101–110 | Hard · tuning 1–10 | Hard · held-out 101–110 |
+|---|---|---|---|---|
+| Log clustering V-measure (vs true templates) | 1.000 | 1.000 | 1.000 | 1.000 |
+| Runbook category accuracy (per log line)* | 100.0% | 100.0% | 100.0% | 100.0% |
+| Log-burst incident recall / precision | 100.0% / 100.0% | 100.0% / 100.0% | 98.3% / 100.0% | 96.7% / 100.0% |
+| Health anomaly recall (7 injected incidents) | 100.0% | 100.0% | 87.1% | 84.3% |
+| Health anomaly episode precision | 100.0% | 96.5% | 95.7% | 95.4% |
+| Mean detection delay (hours) | 0.00 | 0.00 | 0.06 | 0.04 |
+| Deploy → incident link correct | 100.0% | 100.0% | 98.3% | 96.6% |
+| Release drift flags exact match (per app) | 100.0% | 100.0% | 100.0% | 100.0% |
+| Pipeline runtime per tenant | 0.14 s | 0.14 s | 0.14 s | 0.14 s |
+
+\* **Runbook accuracy is 100% by construction:** the runbook regexes were written against the simulator's own ten message templates, so this row only shows that clustering keeps the keywords. It says nothing about unseen real-world messages.
+
+### What the hard tenant taught me (ablation, tuning seeds 1–10)
 
 | Change | Hard V-measure | Hard category accuracy | Anomaly precision |
 |---|---|---|---|
@@ -65,19 +69,19 @@ Every detector is scored against the simulator's ground truth. The **hard** tena
 - **Prefixes break positional template mining.** `[Retry 2/3]` moved every token, so different errors with the same prefix fell into one bucket.
 - **Masking can delete meaning.** Replacing `503`/`502` with `<NUM>` merged two upstream errors into one cluster, and the wildcard template lost the keyword the runbook needed.
 
-**Honest limits:** the log templates come from a generator, so clustering scores are an upper bound. Real platform logs have stack traces, multi-line messages and far more templates. What the hard tenant still misses is mostly subtle latency spikes (1.6×) and 1-hour error spikes at night.
+**Honest limits:** the log templates come from a generator, so clustering scores are an upper bound, and every number above is on synthetic data. Real platform logs have stack traces, multi-line messages and far more templates. What the hard tenant still misses is mostly subtle latency spikes (1.6×) and 1-hour error spikes at night.
 
 ## Quickstart
 
 ```zsh
 uv sync
-uv run pytest -q                       # 12 tests incl. a Streamlit render test
-uv run odc-ops-eval --seeds 5          # benchmark table above
+uv run pytest -q                       # 17 tests incl. Streamlit render tests
+uv run odc-ops-eval --seeds 10 --holdout 10   # benchmark tables above (tuning + held-out seeds)
 uv run streamlit run app.py            # incident queue, health charts, templates, release drift
 uv run odc-ops-simulate --out data/sample --hard   # write a synthetic tenant as CSV
 ```
 
-Optional LLM summaries: `uv sync --extra llm`, then set `GEMINI_API_KEY` (env var or `.streamlit/secrets.toml`). Without a key, everything runs offline with deterministic notes.
+Optional LLM summaries: `uv sync --extra llm`, then set `GEMINI_API_KEY` (env var or `.streamlit/secrets.toml`). The app shows the deterministic offline note by default and only calls Gemini when you click **Write summary** on an incident; the result is cached for that incident, so reruns do not call the API again. Without a key, everything runs offline.
 
 Example offline note (seed 7, the injected bad release):
 
@@ -91,7 +95,7 @@ Suggested action: Compare with the previous revision; roll back Production if it
 
 ## Bring your own data
 
-Detectors only see a `TenantSnapshot`. To use other data, return three frames with these columns (`CsvSource` does it from files):
+Detectors only see a `TenantSnapshot`. To use other data, return three frames with these columns (`CsvSource` does it from files). Health and log rows are filtered to one environment (`CsvSource(folder, env="Production")` by default, or the *Environment* box in the app); deploys keep every environment for release-drift analysis.
 
 | File | Columns |
 |---|---|
@@ -105,5 +109,5 @@ A live platform adapter is deliberately **not** included. Only connect one where
 
 - **No look-ahead.** Anomaly baselines use only previous days (same hour of day, up to 7 days, at least 3).
 - **Noise-aware scale.** The scale is MAD with a floor: binomial noise for error rate, Poisson noise for traffic, 10% for latency.
-- **Privacy by default.** URLs, GUIDs, e-mails and numbers are masked before clustering. The LLM prompt contains only masked templates and aggregate counts.
+- **Best-effort masking, not a PII guarantee.** Before clustering, regexes replace URLs, GUIDs, e-mails, IPv4/IPv6 addresses, `token=`/`password=`/`Bearer` values, `user=`/`for user x`/`by first.last` usernames, long letter+digit tokens (16+ chars) and numbers. Names in free text, phone numbers in odd formats, addresses and anything else are **not** detected. The LLM prompt contains only these masked templates/samples and aggregate counts, so review the masks before pointing it at real logs.
 - **Tickets are built, never sent.** `ticket_payload()` returns a Jira-style `POST /rest/api/2/issue` body.

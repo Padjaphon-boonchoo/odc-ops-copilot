@@ -136,23 +136,39 @@ ROWS = [
 ]
 
 
-def to_markdown(easy: list[Scores], hard: list[Scores]) -> str:
+def to_markdown(easy: list[Scores], hard: list[Scores], label: str = "") -> str:
     def cell(results: list[Scores], keys: tuple[str, ...], fmt: str) -> str:
         return " / ".join(fmt.format(np.nanmean([getattr(r, k) for r in results])) for k in keys)
 
-    lines = [f"| Metric (mean over {len(easy)} seeds) | Easy tenant | Hard tenant |", "|---|---|---|"]
+    seeds = f"{len(easy)} {label + ' ' if label else ''}seeds"
+    lines = [f"| Metric (mean over {seeds}) | Easy tenant | Hard tenant |", "|---|---|---|"]
     for label, key, fmt in ROWS:
         keys = key if isinstance(key, tuple) else (key,)
         lines.append(f"| {label} | {cell(easy, keys, fmt)} | {cell(hard, keys, fmt)} |")
     return "\n".join(lines)
 
 
+TUNING_SEEDS_NOTE = "seeds 1..N were used while tuning thresholds and the ablation"
+HOLDOUT_START = 101
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark the copilot on synthetic tenants")
-    parser.add_argument("--seeds", type=int, default=5, help="evaluate seeds 1..N")
+    parser.add_argument("--seeds", type=int, default=10, help=f"tuning seeds 1..N ({TUNING_SEEDS_NOTE})")
+    parser.add_argument(
+        "--holdout",
+        type=int,
+        default=10,
+        help=f"held-out seeds {HOLDOUT_START}..{HOLDOUT_START}+N-1, never used for tuning (0 to skip)",
+    )
     args = parser.parse_args()
     seeds = list(range(1, args.seeds + 1))
-    print(to_markdown(evaluate(seeds), evaluate(seeds, hard=True)))
+    print(f"### Tuning seeds 1-{args.seeds}\n")
+    print(to_markdown(evaluate(seeds), evaluate(seeds, hard=True), "tuning"))
+    if args.holdout > 0:
+        held = list(range(HOLDOUT_START, HOLDOUT_START + args.holdout))
+        print(f"\n### Held-out seeds {held[0]}-{held[-1]}\n")
+        print(to_markdown(evaluate(held), evaluate(held, hard=True), "held-out"))
 
 
 if __name__ == "__main__":

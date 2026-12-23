@@ -48,7 +48,17 @@ def _seasonal_baseline(series: pd.Series, cfg: DetectorConfig) -> tuple[pd.Serie
 
 
 def score_health(health: pd.DataFrame, cfg: DetectorConfig = DetectorConfig()) -> pd.DataFrame:
-    """Return the health frame with baseline/z columns and a boolean `flag_<metric>` per metric."""
+    """Return the health frame with baseline/z columns and a boolean `flag_<metric>` per metric.
+
+    Expects one row per (app, hour), i.e. a single environment; filter first (see `CsvSource.env`).
+    """
+    dupes = health.duplicated(["app", "ts"])
+    if dupes.any():
+        envs = sorted(health["env"].dropna().unique()) if "env" in health else []
+        raise ValueError(
+            f"health has {int(dupes.sum())} duplicate (app, ts) rows; score one environment at a time "
+            f"(envs present: {envs})"
+        )
     out = []
     for app, g in health.sort_values("ts").groupby("app"):
         g = g.set_index("ts").asfreq("h")

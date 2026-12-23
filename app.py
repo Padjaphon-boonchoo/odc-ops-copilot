@@ -12,7 +12,7 @@ import streamlit as st
 
 from odc_ops_copilot.pipeline import OpsReport, run
 from odc_ops_copilot.sources import CsvSource, MockSource
-from odc_ops_copilot.summarize import summarize, ticket_payload
+from odc_ops_copilot.summarize import offline_summary, summarize, ticket_payload
 
 st.set_page_config(page_title="ODC Ops Copilot", layout="wide")
 
@@ -22,11 +22,23 @@ def load_mock(seed: int, hard: bool) -> OpsReport:
     return run(MockSource(seed, hard).load())
 
 
-def load_csv(files: dict[str, bytes]) -> OpsReport:
+def load_csv(files: dict[str, bytes], env: str) -> OpsReport:
     with tempfile.TemporaryDirectory() as tmp:
         for name, data in files.items():
             Path(tmp, name).write_bytes(data)
-        return run(CsvSource(Path(tmp)).load())
+        return run(CsvSource(Path(tmp), env=env).load())
+
+
+def incident_key(inc) -> str:
+    """Stable per-incident key, so a summary survives reruns and is never shown for another incident."""
+    return f"sum::{inc.app}::{inc.cluster}::{inc.start:%Y%m%d%H}::{inc.count}"
+
+
+def gemini_key() -> str | None:
+    try:
+        return st.secrets.get("GEMINI_API_KEY")
+    except Exception:  # no secrets.toml: summarize() still falls back to the env var
+        return None
 
 
 with st.sidebar:
@@ -39,11 +51,16 @@ with st.sidebar:
     else:
         st.caption("health.csv, logs.csv, deploys.csv: see README for columns")
         ups = st.file_uploader("CSV files", type="csv", accept_multiple_files=True)
+        env = st.text_input("Environment to analyse (health/logs rows)", value="Production")
         files = {u.name: u.getvalue() for u in ups or []}
         if not {"health.csv", "logs.csv", "deploys.csv"} <= files.keys():
             st.info("Upload all three files to start.")
             st.stop()
-        report = load_csv(files)
+        try:
+            report = load_csv(files, env)
+        except ValueError as exc:
+            st.error(str(exc))
+            st.stop()
     st.caption("All data in synthetic mode is fictional. No platform connection is made.")
 
 snap = report.snapshot
@@ -78,10 +95,13 @@ with tab_inc:
             f"{inc.start:%a %d %b %H:%M}" + (f" · after deploy {inc.suspect_deploy}" if inc.suspect_deploy else "")
         )
         with st.expander(title, expanded=k == 0):
-            if st.button("Write summary (Gemini if key set)", key=f"llm{k}"):
-                text, used = summarize(inc, api_key=st.secrets.get("GEMINI_API_KEY") if st.secrets else None)
-                st.session_state[f"sum{k}"] = (text, used)
-            text, used = st.session_state.get(f"sum{k}", summarize(inc, api_key=""))
+            # The LLM is only called on an explicit click, once per incident; reruns reuse the cached text.
+            # Until then the deterministic offline note is shown (no network call).
+            skey = incident_key(inc)
+            if st.button("Write summary (Gemini if key set)", key=f"llm{k}") and skey not in st.session_state:
+                with st.spinner("Writing summary…"):
+                    st.session_state[skey] = summarize(inc, api_key=gemini_key())
+            text, used = st.session_state.get(skey, (offline_summary(inc), "offline"))
             st.caption(f"summary mode: {used}")
             st.text(text)
             st.markdown("**Sample (masked) messages**")
@@ -118,19 +138,22 @@ with tab_health:
         legend=dict(orientation="h"),
         title=f"{app}: {metric} (dashed lines = Production deploys)",
     )
-    st.plotly_chart(fig, use_container_width=True)
+    st.plotly_chart(fig, width="stretch")
     eps = [e for e in report.episodes if e.app == app]
-    st.dataframe(pd.DataFrame([vars(e) for e in eps]) if eps else pd.DataFrame(), use_container_width=True)
+    st.dataframe(pd.DataFrame([vars(e) for e in eps]) if eps else pd.DataFrame(), width="stretch")
 
 with tab_tpl:
-    st.caption("Messages after masking (URLs, GUIDs, e-mails, numbers) and template mining. <*> = variable part.")
-    st.dataframe(report.template_table(), use_container_width=True)
+    st.caption(
+        "Messages after masking (URLs, GUIDs, e-mails, IPs, key=value secrets, user=/by-user names, long tokens, "
+        "numbers) and template mining. <*> = variable part."
+    )
+    st.dataframe(report.template_table(), width="stretch")
 
 with tab_drift:
     d = report.drift.copy()
     d["flags"] = d["flags"].map(", ".join)
     st.dataframe(
         d[["app", "dev_rev", "qa_rev", "prod_rev", "status", "flags", "detail", "prod_deployed_at"]],
-        use_container_width=True,
+        width="stretch",
         hide_index=True,
     )
